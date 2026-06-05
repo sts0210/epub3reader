@@ -70,8 +70,9 @@ export function fontFaceCss(): string {
 export function applySettings(rendition: any, s: ReaderSettings): string {
   const themes = rendition?.themes;
   if (!themes) return SCHEMES[s.scheme].bg;
-  // override(prop, value, important); empty value removes the property (revert to book CSS)
-  themes.override("font-family", FONTS[s.font].stack, true);
+  // override(prop, value, important); empty value removes the property (revert to book CSS).
+  // NOTE: font-family is handled separately (a universal `*` rule) so decorative
+  // chapter titles convert too — see applyFont() in Reader.tsx.
   // Only force a size when the user changed it; at 100% leave the book's own
   // sizing alone (forcing it can distort paginated layout).
   themes.override("font-size", s.fontSize === 100 ? "" : `${s.fontSize}%`, true);

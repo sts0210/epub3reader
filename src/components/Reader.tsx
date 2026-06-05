@@ -7,7 +7,7 @@ import TocDrawer from "./TocDrawer";
 import type { TocItem } from "./TocDrawer";
 import SettingsDrawer from "./SettingsDrawer";
 import {
-  loadSettings, saveSettings, applySettings, fontFaceCss, SCHEMES,
+  loadSettings, saveSettings, applySettings, fontFaceCss, SCHEMES, FONTS,
 } from "../readerSettings";
 import type { ReaderSettings } from "../readerSettings";
 import {
@@ -112,6 +112,8 @@ export default function Reader() {
   const [speed, setSpeed] = useState(1.0);
   const speedRef = useRef(1.0);              // current speed (per-book), for saves
   const lastSaveRef = useRef(0);             // throttle for periodic position saves
+  const pendingTurnRef = useRef(false);      // guard: only one auto page-turn in flight
+  const fontStackRef = useRef<string>("");   // current reading font stack ("" = original)
   const [currentEntryIdx, setCurrentEntryIdx] = useState(0);
   const [loadingStep, setLoadingStep] = useState<string | null>("Loading book from storage…");
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -175,24 +177,53 @@ export default function Reader() {
     return href ? `${href}#${segmentId}` : null;
   }, []);
 
-  // Is `el` on the currently visible page? CFI compare is authoritative;
-  // geometry (real page width = viewer width) is the fallback.
+  // Is `el` on the currently visible page? Map the element's rect (relative to
+  // its iframe) into the top-level viewport by adding the iframe's own rect —
+  // this correctly accounts for epubjs's column transform. Returns true when we
+  // can't tell, so we never thrash display() (the highlight is added regardless).
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const isOnCurrentPage = useCallback((c: any, el: HTMLElement): boolean => {
     try {
-      const cfi = c?.cfiFromNode?.(el);
-      const loc = renditionRef.current?.location;
-      if (cfi && loc?.start?.cfi && loc?.end?.cfi) {
-        const CFICtor = (ePub as unknown as {
-          CFI: new () => { compare(a: string, b: string): number };
-        }).CFI;
-        const cmp = new CFICtor();
-        return cmp.compare(cfi, loc.start.cfi) >= 0 && cmp.compare(cfi, loc.end.cfi) <= 0;
+      const iframe = c?.document?.defaultView?.frameElement as HTMLElement | null;
+      const viewer = viewerRef.current;
+      if (!iframe || !viewer) return true;
+      const elR = el.getBoundingClientRect();
+      const ifR = iframe.getBoundingClientRect();
+      const vR = viewer.getBoundingClientRect();
+      const left = ifR.left + elR.left;   // element's left edge in the top viewport
+      const top = ifR.top + elR.top;
+      const horizontallyIn = left >= vR.left - 4 && left < vR.right - 4;
+      const verticallyIn = top < vR.bottom && top + elR.height > vR.top;
+      return horizontallyIn && verticallyIn;
+    } catch {
+      return true;
+    }
+  }, []);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const cfiOf = (c: any, el: HTMLElement): string | null => {
+    try { return c?.cfiFromNode?.(el) || null; } catch { return null; }
+  };
+
+  // Force the chosen reading font onto EVERY element (incl. decorative chapter
+  // titles that carry their own font-family). "" = original (book's own fonts).
+  // Updates a dedicated <style> in each rendered chapter so titles convert too.
+  const applyFont = useCallback(() => {
+    const css = fontStackRef.current
+      ? `* { font-family: ${fontStackRef.current} !important; }`
+      : "";
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const c of (renditionRef.current?.getContents?.() ?? []) as any[]) {
+      const doc: Document | undefined = c?.document;
+      if (!doc?.head) continue;
+      let st = doc.getElementById("__reader_font") as HTMLStyleElement | null;
+      if (!st) {
+        st = doc.createElement("style");
+        st.id = "__reader_font";
+        doc.head.appendChild(st);
       }
-    } catch { /* fall through to geometry */ }
-    const pageW = viewerRef.current?.clientWidth || 1;
-    const left = el.getBoundingClientRect().left;
-    return left >= -2 && left < pageW - 2;
+      st.textContent = css;
+    }
   }, []);
 
   // Highlight a segment and (when bringIntoView) make it visible: scroll in
@@ -219,13 +250,21 @@ export default function Reader() {
     }
 
     if (el) {
-      el.classList.add("-epub-media-overlay-active");
+      el.classList.add("-epub-media-overlay-active");   // highlight always applied
       if (bringIntoView) {
         if (!paginated) {
           el.scrollIntoView({ behavior: "smooth", block: "center" });
-        } else if (!isOnCurrentPage(elContents, el)) {
-          const nav = navFor(segmentId);
-          if (nav) rendition.display(nav);
+        } else if (!pendingTurnRef.current && !isOnCurrentPage(elContents, el)) {
+          // Turn to the element's page — at most one turn in flight (anti-thrash).
+          // Same-chapter display() just shifts the visible page; the highlight
+          // class persists. relocated also clears the guard as a backstop.
+          const target = navFor(segmentId) ?? cfiOf(elContents, el);
+          if (target) {
+            pendingTurnRef.current = true;
+            Promise.resolve(rendition.display(target)).finally(() => {
+              pendingTurnRef.current = false;
+            });
+          }
         }
       }
     } else if (bringIntoView) {
@@ -408,6 +447,8 @@ export default function Reader() {
       const rendition = renditionRef.current;
       if (rendition) {
         setViewerBg(applySettings(rendition, next));
+        fontStackRef.current = FONTS[next.font].stack;
+        applyFont();
         if (patch.layout && patch.layout !== prev.layout) {
           layoutRef.current = patch.layout;
           try {
@@ -418,7 +459,7 @@ export default function Reader() {
       }
       return next;
     });
-  }, []);
+  }, [applyFont]);
 
   // ── main init effect ───────────────────────────────────────────────────────
 
@@ -457,6 +498,7 @@ export default function Reader() {
         });
         renditionRef.current = rendition;
         layoutRef.current = initialSettings.layout;
+        fontStackRef.current = FONTS[initialSettings.font].stack;
 
         // Per-chapter CSS + click-to-seek + swipe page turns.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -479,6 +521,14 @@ export default function Reader() {
           `);
 
           const doc: Document = contents.document;
+
+          // Universal reading-font override (converts decorative chapter titles too).
+          if (fontStackRef.current && doc.head) {
+            const st = doc.createElement("style");
+            st.id = "__reader_font";
+            st.textContent = `* { font-family: ${fontStackRef.current} !important; }`;
+            doc.head.appendChild(st);
+          }
 
           doc.addEventListener("click", (e: Event) => {
             if (swipedRef.current) { swipedRef.current = false; return; }
@@ -531,6 +581,7 @@ export default function Reader() {
         // Apply saved display settings now that a view exists
         const bg = applySettings(rendition, initialSettings);
         setViewerBg(bg);
+        applyFont();
 
         // chapterId (sanitized spine idref) → spine href, for paginated nav
         const hrefMap = new Map<string, string>();
@@ -589,6 +640,7 @@ export default function Reader() {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         rendition.on("relocated", (loc: any) => {
           lastCfiRef.current = loc?.start?.cfi;
+          pendingTurnRef.current = false;   // backstop: clear the auto-turn guard
           persistPosition();
         });
 
