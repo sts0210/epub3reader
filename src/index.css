@@ -1,0 +1,17 @@
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: #1e1e2e;
+  color: #cdd6f4;
+  font-family: system-ui;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.epub-container { font-size: 1.1rem; line-height: 1.8; max-width: 720px; margin: 0 auto; padding: 20px; }
+.epub-container .-epub-media-overlay-active { background: rgba(255,215,0,0.40); border-radius: 3px; }
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
