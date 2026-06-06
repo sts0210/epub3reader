@@ -116,6 +116,8 @@ export default function Reader() {
   const speedRef = useRef(1.0);              // current speed (per-book), for saves
   const lastSaveRef = useRef(0);             // throttle for periodic position saves
   const pendingTurnRef = useRef(false);      // guard: only one auto page-turn in flight
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const wakeLockRef = useRef<any>(null);     // WakeLockSentinel | null
   const lastPageEndTimeRef = useRef<number | null>(null); // clipEnd of last visible SMIL entry on current page
   const fontStackRef = useRef<string>("");   // current reading font stack ("" = original)
   const [currentEntryIdx, setCurrentEntryIdx] = useState(0);
@@ -164,6 +166,27 @@ export default function Reader() {
       window.removeEventListener("pagehide", persistPosition);
     };
   }, [persistPosition]);
+
+  // Re-acquire the wake lock when returning to foreground — browsers automatically
+  // release it on page hide, so we must request it again if audio is still playing.
+  useEffect(() => {
+    if (!("wakeLock" in navigator)) return;
+    const onVisible = () => {
+      if (
+        document.visibilityState === "visible" &&
+        audioRef.current && !audioRef.current.paused &&
+        !wakeLockRef.current
+      ) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (navigator as any).wakeLock.request("screen").then((lock: any) => {
+          wakeLockRef.current = lock;
+          lock.addEventListener("release", () => { wakeLockRef.current = null; });
+        }).catch(() => { });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
 
   const onSpeedChange = useCallback((sp: number) => {
     setSpeed(sp);
@@ -333,14 +356,25 @@ export default function Reader() {
     };
     el.addEventListener("canplay", onCanPlay, { once: true });
 
-    const onPause = () => persistPosition();
+    const onPause = () => {
+      persistPosition();
+      try { wakeLockRef.current?.release(); } catch { /* ignore */ }
+      wakeLockRef.current = null;
+    };
     el.addEventListener("pause", onPause);
 
-    // On play, snap the view back to where the audio is.
+    // On play, snap the view back to where the audio is and acquire wake lock.
     const onPlay = () => {
       const sorted = trackSortedRef.current[trackIndexRef.current];
       const entry = sorted && findEntryAtTime(sorted, el.currentTime);
       if (entry) highlightSegment(entry.segmentId, true);
+      if ("wakeLock" in navigator && !wakeLockRef.current) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (navigator as any).wakeLock.request("screen").then((lock: any) => {
+          wakeLockRef.current = lock;
+          lock.addEventListener("release", () => { wakeLockRef.current = null; });
+        }).catch(() => { });
+      }
     };
     el.addEventListener("play", onPlay);
 
@@ -790,6 +824,8 @@ export default function Reader() {
       bookRef.current?.destroy();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       if (trackBlobUrlRef.current) URL.revokeObjectURL(trackBlobUrlRef.current);
+      try { wakeLockRef.current?.release(); } catch { /* ignore */ }
+      wakeLockRef.current = null;
     };
     // getBook/getPosition/savePosition/navigate/loadTrack are stable
     // eslint-disable-next-line react-hooks/exhaustive-deps
