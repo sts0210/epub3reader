@@ -3,12 +3,14 @@
 export type Scheme = "paper" | "light" | "sepia" | "dark";
 export type FontKey = "original" | "literata" | "atkinson" | "dyslexic";
 export type Layout = "paginated" | "scrolled";
+export type Images = "show" | "hide";
 
 export interface ReaderSettings {
   scheme: Scheme;
   font: FontKey;
   fontSize: number; // percent
   layout: Layout;
+  images: Images;   // "show" = scale to fit page; "hide" = replace with alt text
 }
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
@@ -16,6 +18,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   font: "original",
   fontSize: 100,
   layout: "paginated",
+  images: "show",
 };
 
 export const MIN_FONT_SIZE = 70;

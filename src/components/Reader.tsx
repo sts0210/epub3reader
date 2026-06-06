@@ -1,22 +1,25 @@
+import ePub from "epubjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import ePub from "epubjs";
 import { useLibrary } from "../hooks/useLibrary";
-import AudioPlayer from "./AudioPlayer";
-import TocDrawer from "./TocDrawer";
-import type { TocItem } from "./TocDrawer";
-import SettingsDrawer from "./SettingsDrawer";
-import {
-  loadSettings, saveSettings, applySettings, fontFaceCss, SCHEMES, FONTS,
-} from "../readerSettings";
 import type { ReaderSettings } from "../readerSettings";
 import {
-  parseSmilFiles,
+  applySettings, fontFaceCss,
+  FONTS,
+  loadSettings, saveSettings,
+  SCHEMES,
+} from "../readerSettings";
+import AudioPlayer from "./AudioPlayer";
+import SettingsDrawer from "./SettingsDrawer";
+import type { AudioTrack, SmilEntry } from "./SyncController";
+import {
   buildAudioTracks,
   buildTimeIndex,
   findEntryAtTime,
+  parseSmilFiles,
 } from "./SyncController";
-import type { SmilEntry, AudioTrack } from "./SyncController";
+import type { TocItem } from "./TocDrawer";
+import TocDrawer from "./TocDrawer";
 
 // Infer audio MIME type from file extension
 function audioMime(path: string): string {
@@ -105,7 +108,7 @@ export default function Reader() {
   const segmentSeekMapRef = useRef<Map<string, SeekInfo>>(new Map());
   const chapterTrackMapRef = useRef<Map<string, number>>(new Map());  // chapter file → track
   const chapterHrefRef = useRef<Map<string, string>>(new Map()); // chapterId → spine href
-  const seekToSegmentRef = useRef<(id: string) => void>(() => {});
+  const seekToSegmentRef = useRef<(id: string) => void>(() => { });
   const swipedRef = useRef<boolean>(false);
 
   const activeSegmentRef = useRef<string | null>(null);
@@ -113,6 +116,7 @@ export default function Reader() {
   const speedRef = useRef(1.0);              // current speed (per-book), for saves
   const lastSaveRef = useRef(0);             // throttle for periodic position saves
   const pendingTurnRef = useRef(false);      // guard: only one auto page-turn in flight
+  const lastPageEndTimeRef = useRef<number | null>(null); // clipEnd of last visible SMIL entry on current page
   const fontStackRef = useRef<string>("");   // current reading font stack ("" = original)
   const [currentEntryIdx, setCurrentEntryIdx] = useState(0);
   const [loadingStep, setLoadingStep] = useState<string | null>("Loading book from storage…");
@@ -126,6 +130,7 @@ export default function Reader() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [viewerBg, setViewerBg] = useState<string>(() => SCHEMES[loadSettings().scheme].bg);
   const layoutRef = useRef(settings.layout);
+  const imagesRef = useRef(settings.images);
 
   const lastCfiRef = useRef<string | undefined>(undefined);
 
@@ -205,6 +210,30 @@ export default function Reader() {
     try { return c?.cfiFromNode?.(el) || null; } catch { return null; }
   };
 
+  // Scan the current track's SMIL entries to find the clipEnd of the last entry
+  // whose element is visible on the current page.  Stored in lastPageEndTimeRef
+  // so handleTimeUpdate can fire an auto page-turn without needing a segment change.
+  // Called only on page changes (relocated) — not every tick, so cost is fine.
+  const recomputePageEndTime = useCallback(() => {
+    if (layoutRef.current !== "paginated") { lastPageEndTimeRef.current = null; return; }
+    const rendition = renditionRef.current;
+    if (!rendition) return;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const contentsList: any[] = rendition.getContents?.() ?? [];
+    const sorted = trackSortedRef.current[trackIndexRef.current] ?? [];
+    let maxEnd: number | null = null;
+    for (const entry of sorted) {
+      for (const c of contentsList) {
+        const el = (c?.document as Document | undefined)?.getElementById(entry.segmentId);
+        if (el && isOnCurrentPage(c, el)) {
+          if (maxEnd === null || entry.clipEnd > maxEnd) maxEnd = entry.clipEnd;
+          break; // found in this contents frame; skip remaining frames for this entry
+        }
+      }
+    }
+    lastPageEndTimeRef.current = maxEnd;
+  }, [isOnCurrentPage]);
+
   // Force the chosen reading font onto EVERY element (incl. decorative chapter
   // titles that carry their own font-family). "" = original (book's own fonts).
   // Updates a dedicated <style> in each rendered chapter so titles convert too.
@@ -277,7 +306,7 @@ export default function Reader() {
             const found = (c?.document as Document | undefined)?.getElementById(segmentId);
             if (found) { found.classList.add("-epub-media-overlay-active"); break; }
           }
-        }).catch(() => {});
+        }).catch(() => { });
       }
     }
 
@@ -298,7 +327,7 @@ export default function Reader() {
         pendingSeekRef.current = undefined;
       }
       if (pendingAutoPlayRef.current) {
-        el.play().catch(() => {});
+        el.play().catch(() => { });
         pendingAutoPlayRef.current = false;
       }
     };
@@ -320,8 +349,8 @@ export default function Reader() {
       el.removeEventListener("pause", onPause);
       el.removeEventListener("play", onPlay);
     };
-  // bookId/savePosition/highlightSegment are stable; trackBlobUrl is the trigger
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // bookId/savePosition/highlightSegment are stable; trackBlobUrl is the trigger
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackBlobUrl]);
 
   // ── loadTrack ──────────────────────────────────────────────────────────────
@@ -397,8 +426,26 @@ export default function Reader() {
     if (!sorted?.length) return;
 
     const entry = findEntryAtTime(sorted, t);
-    if (!entry || entry.segmentId === activeSegmentRef.current) return;
-    highlightSegment(entry.segmentId, true);
+    if (entry && entry.segmentId !== activeSegmentRef.current) {
+      highlightSegment(entry.segmentId, true);
+    }
+
+    // Auto page-turn: when audio time passes the clipEnd of the last SMIL sync
+    // point visible on the current page, advance without waiting for a segment
+    // change.  lastPageEndTimeRef is recomputed after every page navigation.
+    if (
+      layoutRef.current === "paginated" &&
+      !pendingTurnRef.current &&
+      !audioRef.current?.paused &&
+      lastPageEndTimeRef.current !== null &&
+      t > lastPageEndTimeRef.current + 0.3   // 300 ms grace period
+    ) {
+      pendingTurnRef.current = true;
+      lastPageEndTimeRef.current = null; // prevent re-firing before relocated resets it
+      Promise.resolve(renditionRef.current?.next()).finally(() => {
+        pendingTurnRef.current = false;
+      });
+    }
   }, [highlightSegment, persistPosition]);
 
   // Seek audio to a given segment (and play). Used by click-to-seek.
@@ -409,7 +456,7 @@ export default function Reader() {
       const el = audioRef.current;
       if (el) {
         el.currentTime = target.clipBegin;
-        if (autoPlay) el.play().catch(() => {});
+        if (autoPlay) el.play().catch(() => { });
       }
     } else {
       loadTrack(target.trackIndex, autoPlay, target.clipBegin);
@@ -456,6 +503,10 @@ export default function Reader() {
             if (lastCfiRef.current) rendition.display(lastCfiRef.current);
           } catch (e) { console.warn("[Reader] flow switch failed", e); }
         }
+        if (patch.images && patch.images !== prev.images) {
+          imagesRef.current = patch.images;
+          if (lastCfiRef.current) rendition.display(lastCfiRef.current);
+        }
       }
       return next;
     });
@@ -472,7 +523,7 @@ export default function Reader() {
 
     // Ask the browser to keep our storage (large OPFS books + IndexedDB position
     // + localStorage settings) from being evicted under storage pressure.
-    navigator.storage?.persist?.().catch(() => {});
+    navigator.storage?.persist?.().catch(() => { });
 
     (async () => {
       try {
@@ -498,29 +549,107 @@ export default function Reader() {
         });
         renditionRef.current = rendition;
         layoutRef.current = initialSettings.layout;
+        imagesRef.current = initialSettings.images;
         fontStackRef.current = FONTS[initialSettings.font].stack;
 
         // Per-chapter CSS + click-to-seek + swipe page turns.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         rendition.hooks.content.register((contents: any) => {
-          contents.addStylesheetCss(`
-            ${fontFaceCss()}
-            .-epub-media-overlay-active {
-              background: rgba(255,215,0,0.40) !important;
-              border-radius: 3px;
-              transition: background 0.2s;
-            }
-            p, h1, h2, h3, h4, h5, h6, li, blockquote { cursor: pointer; }
-            /* Paginated safety: keep chapter openers / images within one page */
-            img, svg, image { max-width: 100% !important; max-height: 80vh !important; height: auto !important; object-fit: contain; }
-            h1, h2, h3, h4, h5, h6 { line-height: 1.15 !important; margin: 0.3em 0 !important; break-inside: avoid; }
-            h1 { font-size: 2.2em !important; }
-            h2 { font-size: 1.6em !important; }
-            figure, .figure { break-inside: avoid; max-height: 90vh; }
-            * { overflow-wrap: break-word; }
-          `);
-
           const doc: Document = contents.document;
+
+          contents.addStylesheetCss(`
+  ${fontFaceCss()}
+
+  .-epub-media-overlay-active {
+    background: rgba(255,215,0,0.40) !important;
+    border-radius: 3px;
+    transition: background 0.2s;
+    z-index: 2;
+  }
+
+  p, h1, h2, h3, h4, h5, h6, li, blockquote { cursor: pointer; }
+
+  h1 { font-size: 2.2em !important; }
+  h2 { font-size: 1.6em !important; }
+  * { overflow-wrap: break-word; }
+
+  ${imagesRef.current === "hide" ? `
+  /* === Images hidden — replaced by alt text labels in JS below === */
+  img, svg, image { display: none !important; }
+  figure, .figure { margin: 0.5em 0 !important; }
+  .__img-alt {
+    display: block;
+    font-style: italic;
+    color: #888;
+    border: 1px dashed #ccc;
+    border-radius: 4px;
+    padding: 0.3em 0.6em;
+    margin: 0.5em 0;
+    font-size: 0.85em;
+  }
+  ` : `
+  /* === Images shown — JS (setTimeout below) applies precise px max-width via inline !important === */
+  img, svg, image {
+    max-width: 100% !important;
+    max-height: 90vh !important;
+    width: auto !important;
+    height: auto !important;
+    display: block !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    position: relative !important;
+    z-index: 0 !important;
+  }
+  body > img:first-child + *,
+  body > figure:first-child + * { clear: both !important; display: block !important; }
+  h1, h2, h3 { break-before: avoid !important; page-break-before: avoid !important; }
+  figure, .figure { break-inside: avoid !important; page-break-inside: avoid !important; margin: 1.5em auto !important; }
+  `}
+`);
+
+          setTimeout(() => {
+            if (imagesRef.current === "hide") {
+              // Insert alt-text labels before each hidden image.
+              (doc.querySelectorAll('img') as NodeListOf<HTMLImageElement>).forEach(img => {
+                const alt = img.getAttribute('alt')?.trim();
+                if (alt) {
+                  const span = doc.createElement('span');
+                  span.className = '__img-alt';
+                  span.textContent = alt;
+                  img.parentNode?.insertBefore(span, img);
+                }
+              });
+            } else {
+              // Constrain ALL images to the column width with inline !important styles
+              // (beats both EPUB CSS and our own injected stylesheet !important rules).
+              // IMPORTANT: viewerRef.current.clientWidth is the FULL multi-column iframe
+              // width (all columns combined). doc.body.clientWidth is the single column
+              // width — the correct value to use here.
+              const colW = doc.body.clientWidth  || viewerRef.current?.clientWidth  || 400;
+              const colH = doc.body.clientHeight || viewerRef.current?.clientHeight || 600;
+              (doc.querySelectorAll('img') as NodeListOf<HTMLImageElement>).forEach(img => {
+                img.style.setProperty('max-width',  colW + 'px', 'important');
+                img.style.setProperty('max-height', colH + 'px', 'important');
+                img.style.setProperty('width',  'auto', 'important');
+                img.style.setProperty('height', 'auto', 'important');
+              });
+
+              // Apply page break after the chapter-opener image only.
+              const firstImg: HTMLElement | null = doc.querySelector(
+                'body > img:first-child, body > figure:first-child img, body > div:first-child > img:first-child, body > p:first-child > img:first-child'
+              );
+              if (firstImg) {
+                firstImg.style.pageBreakAfter = 'always';
+                firstImg.style.breakAfter = 'column';
+                const nextEl = firstImg.nextElementSibling ||
+                  firstImg.parentElement?.nextElementSibling;
+                if (nextEl) {
+                  (nextEl as HTMLElement).style.clear     = 'both';
+                  (nextEl as HTMLElement).style.marginTop = '1em';
+                }
+              }
+            }
+          }, 120);
 
           // Universal reading-font override (converts decorative chapter titles too).
           if (fontStackRef.current && doc.head) {
@@ -636,12 +765,16 @@ export default function Reader() {
 
         if (cancelled) return;
         setLoadingStep(null);
+        // Seed the auto-turn threshold for the first page the user lands on.
+        setTimeout(recomputePageEndTime, 500);
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         rendition.on("relocated", (loc: any) => {
           lastCfiRef.current = loc?.start?.cfi;
           pendingTurnRef.current = false;   // backstop: clear the auto-turn guard
           persistPosition();
+          // Recompute after the DOM has settled on the new page.
+          setTimeout(recomputePageEndTime, 150);
         });
 
       } catch (err: unknown) {
@@ -658,8 +791,8 @@ export default function Reader() {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       if (trackBlobUrlRef.current) URL.revokeObjectURL(trackBlobUrlRef.current);
     };
-  // getBook/getPosition/savePosition/navigate/loadTrack are stable
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // getBook/getPosition/savePosition/navigate/loadTrack are stable
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId]);
 
   const progress = totalSegments > 0

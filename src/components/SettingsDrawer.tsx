@@ -1,7 +1,7 @@
 import {
   SCHEMES, FONTS, MIN_FONT_SIZE, MAX_FONT_SIZE, FONT_STEP,
 } from "../readerSettings";
-import type { ReaderSettings, Scheme, FontKey, Layout } from "../readerSettings";
+import type { ReaderSettings, Scheme, FontKey, Layout, Images } from "../readerSettings";
 
 interface Props {
   settings: ReaderSettings;
@@ -15,6 +15,10 @@ const FONT_KEYS: FontKey[] = ["original", "literata", "atkinson", "dyslexic"];
 const LAYOUTS: { key: Layout; label: string }[] = [
   { key: "paginated", label: "Page" },
   { key: "scrolled", label: "Scroll" },
+];
+const IMAGE_MODES: { key: Images; label: string }[] = [
+  { key: "show", label: "Show" },
+  { key: "hide", label: "Hide (alt text)" },
 ];
 
 export default function SettingsDrawer({ settings, open, onClose, onChange }: Props) {
@@ -85,13 +89,31 @@ export default function SettingsDrawer({ settings, open, onClose, onChange }: Pr
               <button
                 key={l.key}
                 style={{
-                  ...s.layoutBtn,
+                  ...s.toggleBtn,
                   background: settings.layout === l.key ? "#4f46e5" : "transparent",
                   color: settings.layout === l.key ? "#fff" : "#cdd6f4",
                 }}
                 onClick={() => onChange({ layout: l.key })}
               >
                 {l.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Images */}
+          <div style={s.label}>Images</div>
+          <div style={s.segRow}>
+            {IMAGE_MODES.map((m) => (
+              <button
+                key={m.key}
+                style={{
+                  ...s.toggleBtn,
+                  background: settings.images === m.key ? "#4f46e5" : "transparent",
+                  color: settings.images === m.key ? "#fff" : "#cdd6f4",
+                }}
+                onClick={() => onChange({ images: m.key })}
+              >
+                {m.label}
               </button>
             ))}
           </div>
@@ -133,7 +155,7 @@ const s: Record<string, React.CSSProperties> = {
     background: "transparent", color: "#cdd6f4", fontSize: 15, cursor: "pointer",
   },
   sizeVal: { fontSize: 14, color: "#cdd6f4", minWidth: 48, textAlign: "center" },
-  layoutBtn: {
+  toggleBtn: {
     flex: 1, padding: "10px", borderRadius: 6, border: "1px solid #45475a",
     fontSize: 14, cursor: "pointer", fontWeight: 600,
   },
