@@ -103,6 +103,7 @@ jobs:
             docker compose up -d --remove-orphans
 
       - name: Register PiHole DNS
+        continue-on-error: true
         run: |
           echo "${{ secrets.PIHOLE_SSH_KEY }}" > /tmp/pihole_key
           chmod 600 /tmp/pihole_key
@@ -113,11 +114,12 @@ jobs:
             "sudo touch /etc/pihole/custom.list
              sudo sed -i '/${DOMAIN}/d' /etc/pihole/custom.list
              echo '${UNRAID_IP} ${DOMAIN}' | sudo tee -a /etc/pihole/custom.list > /dev/null
-             pihole restartdns reload"
+             pihole reloaddns"
 
       - name: Register deSEC A record
+        continue-on-error: true
         run: |
-          curl -sf -X PATCH "https://desec.io/api/v1/domains/sschoenwiese.de/rrsets/" \
+          curl -fS -X PATCH "https://desec.io/api/v1/domains/sschoenwiese.de/rrsets/" \
             -H "Authorization: Token ${{ secrets.DESEC_TOKEN }}" \
             -H "Content-Type: application/json" \
             -d "[{\"subname\":\"${{ env.SERVICE }}\",\"type\":\"A\",\"ttl\":3600,\"records\":[\"${{ secrets.UNRAID_IP }}\"]}]"
