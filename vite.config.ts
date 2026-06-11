@@ -2,14 +2,24 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import basicSsl from '@vitejs/plugin-basic-ssl'
+import { execSync } from 'child_process'
+
+const gitHash = (() => {
+  if (process.env.GIT_SHA) return process.env.GIT_SHA.slice(0, 7)
+  try { return execSync('git rev-parse --short HEAD').toString().trim() }
+  catch { return 'dev' }
+})()
 
 export default defineConfig(({ command }) => ({
+  define: {
+    __APP_VERSION__: JSON.stringify(gitHash),
+  },
   plugins: [
     react(),
     // Self-signed HTTPS only for the dev server (LAN testing); not for builds.
     ...(command === 'serve' ? [basicSsl()] : []),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       // Serve the service worker in `npm run dev` too, so install is testable locally.
       devOptions: { enabled: true, type: 'module', navigateFallback: 'index.html' },
       manifest: {

@@ -8,7 +8,8 @@ RUN npm ci
 
 # Build the static SPA (tsc -b && vite build → /app/dist, with PWA sw.js + manifest)
 COPY . .
-RUN npm run build
+ARG GIT_SHA=dev
+RUN GIT_SHA=$GIT_SHA npm run build
 
 # ── runtime stage ─────────────────────────────────────────────────────────────
 FROM nginx:alpine AS runtime

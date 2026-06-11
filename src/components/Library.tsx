@@ -81,7 +81,10 @@ export default function Library() {
   return (
     <div style={s.page}>
       <div style={s.header}>
-        <h1 style={s.title}>My Library</h1>
+        <h1 style={s.title}>
+          My Library
+          <span style={s.version}>{__APP_VERSION__}</span>
+        </h1>
         {!installed && (
           <button style={s.installBtn} onClick={doInstall}>⬇ Install app</button>
         )}
@@ -157,7 +160,8 @@ export default function Library() {
 const s: Record<string, React.CSSProperties> = {
   page: { maxWidth: 960, margin: "0 auto", padding: "40px 20px" },
   header: { display: "flex", alignItems: "center", gap: 16, marginBottom: 24 },
-  title: { margin: 0, fontSize: 24, flex: 1 },
+  title: { margin: 0, fontSize: 24, flex: 1, display: "flex", alignItems: "baseline", gap: 10 },
+  version: { fontSize: 11, color: "#585b70", fontWeight: 400, fontVariantNumeric: "tabular-nums" },
   addBtn: { padding: "9px 18px", background: "#4f46e5", color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600, fontSize: 14 },
   installBtn: { padding: "9px 14px", background: "transparent", color: "#cdd6f4", border: "1px solid #45475a", borderRadius: 6, cursor: "pointer", fontWeight: 600, fontSize: 13 },
   modalScrim: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 },

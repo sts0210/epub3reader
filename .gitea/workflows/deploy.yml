@@ -38,6 +38,8 @@ jobs:
           tags: |
             ${{ env.IMAGE_LC }}:latest
             ${{ env.IMAGE_LC }}:${{ gitea.sha }}
+          build-args: |
+            GIT_SHA=${{ gitea.sha }}
 
       - name: Copy compose file to Unraid
         uses: appleboy/scp-action@v0.1.7

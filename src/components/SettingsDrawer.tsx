@@ -117,6 +117,8 @@ export default function SettingsDrawer({ settings, open, onClose, onChange }: Pr
               </button>
             ))}
           </div>
+
+          <div style={s.version}>build {__APP_VERSION__}</div>
         </div>
       </div>
     </>
@@ -158,5 +160,9 @@ const s: Record<string, React.CSSProperties> = {
   toggleBtn: {
     flex: 1, padding: "10px", borderRadius: 6, border: "1px solid #45475a",
     fontSize: 14, cursor: "pointer", fontWeight: 600,
+  },
+  version: {
+    marginTop: 28, textAlign: "center", fontSize: 11,
+    color: "#585b70", fontVariantNumeric: "tabular-nums",
   },
 };
