@@ -1,0 +1,166 @@
+name: Build and Deploy
+
+on:
+  push:
+    branches: [main]
+
+env:
+  REGISTRY: git.sschoenwiese.de
+  IMAGE: ${{ gitea.repository }}
+  SERVICE: reader        # subdomain → reader.sschoenwiese.de
+  APP_PORT: "80"         # nginx container port
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Login to Gitea Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USER }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: Set lowercase image name
+        run: echo "IMAGE_LC=${IMAGE,,}" >> $GITHUB_ENV
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE }}
+
+      - name: Build and Push image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_LC }}:latest
+            ${{ env.IMAGE_LC }}:${{ gitea.sha }}
+
+      - name: Copy compose file to Unraid
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: root
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          source: "docker-compose.yml"
+          target: "/mnt/user/appdata/${{ env.SERVICE }}/"
+
+      - name: Setup deploy SSH key
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > /tmp/deploy_key
+          chmod 600 /tmp/deploy_key
+
+      - name: Assign or read service port
+        run: |
+          PORT=$(ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no \
+            root@${{ secrets.DEPLOY_HOST }} bash << 'SHEOF'
+          SERVICE="${{ env.SERVICE }}"
+          APP_PORT="${{ env.APP_PORT }}"
+          REG_DIR="/mnt/user/appdata/service-registry"
+          PORT_FILE="${REG_DIR}/${SERVICE}"
+          COMPOSE="/mnt/user/appdata/${SERVICE}/docker-compose.yml"
+
+          mkdir -p "$REG_DIR"
+
+          if [ -f "$PORT_FILE" ]; then
+            cat "$PORT_FILE"; exit 0
+          fi
+
+          if [ -f "$COMPOSE" ]; then
+            P=$(sed -n 's/.*"\([0-9]*\):'"${APP_PORT}"'".*/\1/p' "$COMPOSE" | head -1)
+            if [ -n "$P" ]; then
+              echo "$P" > "$PORT_FILE"
+              echo "$P"; exit 0
+            fi
+          fi
+
+          for P in $(seq 8500 8999); do
+            if ! docker ps --format '{{.Ports}}' | grep -q ":${P}->"; then
+              echo "$P" > "$PORT_FILE"
+              echo "$P"; break
+            fi
+          done
+          SHEOF
+          )
+          echo "SERVICE_PORT=$PORT" >> $GITHUB_ENV
+          APP_PORT="${{ env.APP_PORT }}"
+          ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no root@${{ secrets.DEPLOY_HOST }} \
+            "sed -i -E 's/\"[0-9]+:${APP_PORT}\"/\"${PORT}:${APP_PORT}\"/' \
+             /mnt/user/appdata/${{ env.SERVICE }}/docker-compose.yml"
+
+      - name: Deploy on Unraid
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: root
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            cd /mnt/user/appdata/${{ env.SERVICE }}
+            docker compose pull
+            docker compose up -d --remove-orphans
+
+      - name: Register PiHole DNS
+        run: |
+          echo "${{ secrets.PIHOLE_SSH_KEY }}" > /tmp/pihole_key
+          chmod 600 /tmp/pihole_key
+          DOMAIN="${{ env.SERVICE }}.sschoenwiese.de"
+          UNRAID_IP="${{ secrets.UNRAID_IP }}"
+          ssh -i /tmp/pihole_key -o StrictHostKeyChecking=no \
+            "${{ secrets.PIHOLE_USER }}@192.168.178.250" \
+            "sudo touch /etc/pihole/custom.list
+             sudo sed -i '/${DOMAIN}/d' /etc/pihole/custom.list
+             echo '${UNRAID_IP} ${DOMAIN}' | sudo tee -a /etc/pihole/custom.list > /dev/null
+             pihole restartdns reload"
+
+      - name: Register deSEC A record
+        run: |
+          curl -sf -X PATCH "https://desec.io/api/v1/domains/sschoenwiese.de/rrsets/" \
+            -H "Authorization: Token ${{ secrets.DESEC_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "[{\"subname\":\"${{ env.SERVICE }}\",\"type\":\"A\",\"ttl\":3600,\"records\":[\"${{ secrets.UNRAID_IP }}\"]}]"
+
+      - name: Register NPM proxy host
+        run: |
+          set -euo pipefail
+          DOMAIN="${{ env.SERVICE }}.sschoenwiese.de"
+          PORT="${{ env.SERVICE_PORT }}"
+          NPM="${{ secrets.NPM_URL }}"
+
+          TOKEN=$(curl -sf -X POST "${NPM}/api/tokens" \
+            -H "Content-Type: application/json" \
+            -d "{\"identity\":\"${{ secrets.NPM_EMAIL }}\",\"secret\":\"${{ secrets.NPM_PASSWORD }}\"}" \
+            | jq -r '.token')
+
+          CERT_ID=$(curl -sf "${NPM}/api/nginx/certificates" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            | jq -r '[.[] | select(.domain_names[] | test("\\*\\.sschoenwiese\\.de"))] | .[0].id')
+
+          EXISTING_ID=$(curl -sf "${NPM}/api/nginx/proxy-hosts" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            | jq -r --arg d "${DOMAIN}" '.[] | select(.domain_names[] == $d) | .id' | head -1)
+
+          PAYLOAD=$(jq -n \
+            --arg domain "${DOMAIN}" \
+            --arg host "${{ secrets.UNRAID_IP }}" \
+            --argjson port "${PORT}" \
+            --argjson cert "${CERT_ID}" \
+            '{domain_names: [$domain], forward_scheme: "http", forward_host: $host,
+              forward_port: $port, ssl_forced: true, certificate_id: $cert,
+              allow_websocket_upgrade: true, block_exploits: false}')
+
+          if [ -n "${EXISTING_ID}" ]; then
+            curl -sf -X PUT "${NPM}/api/nginx/proxy-hosts/${EXISTING_ID}" \
+              -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
+              -d "${PAYLOAD}"
+          else
+            curl -sf -X POST "${NPM}/api/nginx/proxy-hosts" \
+              -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
+              -d "${PAYLOAD}"
+          fi
+
+      - name: Cleanup
+        if: always()
+        run: rm -f /tmp/deploy_key /tmp/pihole_key

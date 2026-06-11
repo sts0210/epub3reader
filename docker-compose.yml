@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: epub-reader:latest
+    image: git.sschoenwiese.de/private/reader:latest
     container_name: epub-reader
     restart: unless-stopped
     ports:
